@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b0f1a">
+<title>Stack Tower</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0b0f1a;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    color: #fff;
+    user-select: none; -webkit-user-select: none;
+    touch-action: manipulation;
+    overscroll-behavior: none;
+  }
+  #game { display: block; width: 100vw; height: 100vh; }
+  #ui {
+    position: fixed; top: 0; left: 0; right: 0;
+    padding: max(env(safe-area-inset-top), 16px) 20px 0;
+    pointer-events: none;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    font-weight: 700;
+  }
+  #score {
+    font-size: 56px;
+    text-shadow: 0 2px 12px rgba(0,0,0,0.4);
+    letter-spacing: -2px;
+  }
+  #best {
+    font-size: 14px;
+    opacity: 0.6;
+    margin-top: 12px;
+    letter-spacing: 1px;
+  }
+  #overlay {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(11, 15, 26, 0.7);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    z-index: 10;
+    transition: opacity 0.3s;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  .panel {
+    text-align: center;
+    padding: 32px 28px;
+    max-width: 320px;
+  }
+  .title {
+    font-size: 42px;
+    letter-spacing: -1px;
+    margin-bottom: 8px;
+    background: linear-gradient(135deg, #ff7eb6, #7afcff);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    font-weight: 800;
+  }
+  .subtitle {
+    font-size: 15px;
+    opacity: 0.7;
+    margin-bottom: 28px;
+    line-height: 1.5;
+  }
+  .btn {
+    display: inline-block;
+    padding: 16px 48px;
+    background: linear-gradient(135deg, #7afcff, #ff7eb6);
+    color: #0b0f1a;
+    border: none;
+    border-radius: 999px;
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(122, 252, 255, 0.3);
+    transition: transform 0.1s;
+  }
+  .btn:active { transform: scale(0.96); }
+  .stats {
+    display: flex; justify-content: center; gap: 32px;
+    margin-bottom: 28px;
+  }
+  .stat-block { text-align: center; }
+  .stat-label { font-size: 11px; opacity: 0.5; letter-spacing: 1.5px; text-transform: uppercase; }
+  .stat-value { font-size: 32px; font-weight: 800; margin-top: 4px; }
+  .hint {
+    position: fixed; bottom: max(env(safe-area-inset-bottom), 24px); left: 0; right: 0;
+    text-align: center;
+    font-size: 13px;
+    opacity: 0.5;
+    letter-spacing: 1px;
+    pointer-events: none;
+    animation: pulse 2s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 0.7; } }
+  .hint.hidden { display: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ui">
+  <div id="score">0</div>
+  <div id="best">BEST 0</div>
+</div>
+<div class="hint" id="hint">TAP TO DROP</div>
+<div id="overlay">
+  <div class="panel" id="panel">
+    <div class="title">STACK TOWER</div>
+    <div class="subtitle">Tap to drop the block. Stack as high as you can — perfect drops keep your width.</div>
+    <button class="btn" id="startBtn">PLAY</button>
+  </div>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const overlay = document.getElementById('overlay');
+  const panel = document.getElementById('panel');
+  const startBtn = document.getElementById('startBtn');
+  const hintEl = document.getElementById('hint');
+
+  let W, H, dpr;
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resize();
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+
+  const BLOCK_HEIGHT = 36;
+  const INITIAL_WIDTH = () => Math.min(280, W * 0.7);
+  const PERFECT_TOLERANCE = 3;
+
+  let state = 'menu';
+  let stack = [];
+  let current = null;
+  let cameraY = 0;
+  let targetCameraY = 0;
+  let score = 0;
+  let best = parseInt(localStorage.getItem('stack_best') || '0', 10);
+  let particles = [];
+  let fallingPieces = [];
+  let combo = 0;
+  let shake = 0;
+  let flashAlpha = 0;
+
+  bestEl.textContent = 'BEST ' + best;
+
+  function hsl(h, s, l) { return `hsl(${h}, ${s}%, ${l}%)`; }
+
+  function colorForLevel(i) {
+    const hue = (200 + i * 8) % 360;
+    return { top: hsl(hue, 70, 62), side: hsl(hue, 65, 48) };
+  }
+
+  function reset() {
+    stack = [];
+    fallingPieces = [];
+    particles = [];
+    score = 0;
+    combo = 0;
+    cameraY = 0;
+    targetCameraY = 0;
+    const w = INITIAL_WIDTH();
+    const baseY = H - 100;
+    stack.push({
+      x: W / 2 - w / 2,
+      y: baseY,
+      w: w,
+      h: BLOCK_HEIGHT,
+      color: colorForLevel(0),
+    });
+    spawnNext();
+    scoreEl.textContent = '0';
+  }
+
+  function spawnNext() {
+    const top = stack[stack.length - 1];
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const startX = dir > 0 ? -top.w : W;
+    const speed = 2.2 + Math.min(stack.length * 0.08, 4.0);
+    current = {
+      x: startX,
+      y: top.y - BLOCK_HEIGHT,
+      w: top.w,
+      h: BLOCK_HEIGHT,
+      vx: dir * speed,
+      color: colorForLevel(stack.length),
+    };
+  }
+
+  function drop() {
+    if (state !== 'playing' || !current) return;
+    const top = stack[stack.length - 1];
+    const overlapLeft = Math.max(current.x, top.x);
+    const overlapRight = Math.min(current.x + current.w, top.x + top.w);
+    const overlap = overlapRight - overlapLeft;
+
+    if (overlap <= 0) {
+      // miss — game over
+      fallingPieces.push({
+        x: current.x, y: current.y, w: current.w, h: current.h,
+        vx: current.vx * 0.3, vy: -2, vr: (Math.random() - 0.5) * 0.1,
+        rot: 0, color: current.color,
+      });
+      current = null;
+      gameOver();
+      return;
+    }
+
+    const diff = current.x - top.x;
+    const isPerfect = Math.abs(diff) < PERFECT_TOLERANCE;
+
+    let placed;
+    if (isPerfect) {
+      placed = { x: top.x, y: current.y, w: top.w, h: BLOCK_HEIGHT, color: current.color };
+      combo++;
+      spawnPerfectFx(placed);
+      flashAlpha = 0.35;
+    } else {
+      combo = 0;
+      placed = { x: overlapLeft, y: current.y, w: overlap, h: BLOCK_HEIGHT, color: current.color };
+      // chip falls off
+      if (diff > 0) {
+        fallingPieces.push({
+          x: overlapRight, y: current.y, w: current.x + current.w - overlapRight, h: BLOCK_HEIGHT,
+          vx: 1.2, vy: -1, vr: 0.04, rot: 0, color: current.color,
+        });
+      } else {
+        fallingPieces.push({
+          x: current.x, y: current.y, w: overlapLeft - current.x, h: BLOCK_HEIGHT,
+          vx: -1.2, vy: -1, vr: -0.04, rot: 0, color: current.color,
+        });
+      }
+    }
+
+    stack.push(placed);
+    score++;
+    scoreEl.textContent = score;
+    targetCameraY += BLOCK_HEIGHT;
+    shake = isPerfect ? 4 : 2;
+
+    spawnNext();
+  }
+
+  function spawnPerfectFx(b) {
+    for (let i = 0; i < 18; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1 + Math.random() * 3;
+      particles.push({
+        x: b.x + b.w / 2 + (Math.random() - 0.5) * b.w,
+        y: b.y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 1,
+        life: 1,
+        size: 2 + Math.random() * 3,
+        hue: 50 + Math.random() * 40,
+      });
+    }
+  }
+
+  function gameOver() {
+    state = 'gameover';
+    if (score > best) {
+      best = score;
+      localStorage.setItem('stack_best', best);
+      bestEl.textContent = 'BEST ' + best;
+    }
+    setTimeout(() => {
+      panel.innerHTML = `
+        <div class="title">${score > best - 1 && score === best && score > 0 ? 'NEW BEST!' : 'GAME OVER'}</div>
+        <div class="stats">
+          <div class="stat-block">
+            <div class="stat-label">Score</div>
+            <div class="stat-value">${score}</div>
+          </div>
+          <div class="stat-block">
+            <div class="stat-label">Best</div>
+            <div class="stat-value">${best}</div>
+          </div>
+        </div>
+        <button class="btn" id="startBtn">PLAY AGAIN</button>
+      `;
+      document.getElementById('startBtn').addEventListener('click', startGame);
+      overlay.classList.remove('hidden');
+      hintEl.classList.add('hidden');
+    }, 700);
+  }
+
+  function startGame() {
+    overlay.classList.add('hidden');
+    hintEl.classList.remove('hidden');
+    state = 'playing';
+    reset();
+  }
+
+  function tap(e) {
+    if (e) { e.preventDefault(); }
+    if (state === 'playing') drop();
+  }
+
+  canvas.addEventListener('pointerdown', tap, { passive: false });
+  document.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code === 'Enter') {
+      if (state === 'playing') drop();
+      else if (state !== 'playing') startGame();
+    }
+  });
+  startBtn.addEventListener('click', startGame);
+
+  function drawBlock(b, offsetY) {
+    const x = b.x;
+    const y = b.y - offsetY;
+    const depth = 8;
+    // side (3D effect)
+    ctx.fillStyle = b.color.side;
+    ctx.beginPath();
+    ctx.moveTo(x, y + b.h);
+    ctx.lineTo(x + b.w, y + b.h);
+    ctx.lineTo(x + b.w, y + b.h + depth);
+    ctx.lineTo(x, y + b.h + depth);
+    ctx.closePath();
+    ctx.fill();
+    // top
+    ctx.fillStyle = b.color.top;
+    ctx.fillRect(x, y, b.w, b.h);
+    // highlight
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    ctx.fillRect(x, y, b.w, 2);
+  }
+
+  function drawFalling(p) {
+    ctx.save();
+    ctx.translate(p.x + p.w / 2, p.y - cameraY + p.h / 2);
+    ctx.rotate(p.rot);
+    ctx.fillStyle = p.color.top;
+    ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+    ctx.restore();
+  }
+
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min((now - last) / 16.67, 2.5);
+    last = now;
+
+    // camera ease
+    cameraY += (targetCameraY - cameraY) * 0.12 * dt;
+    shake *= Math.pow(0.85, dt);
+    flashAlpha *= Math.pow(0.9, dt);
+
+    // background gradient (animated)
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    const t = now * 0.0001;
+    g.addColorStop(0, `hsl(${(220 + Math.sin(t) * 10) % 360}, 50%, 12%)`);
+    g.addColorStop(1, `hsl(${(260 + Math.cos(t) * 10) % 360}, 60%, 7%)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // stars
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    for (let i = 0; i < 30; i++) {
+      const sx = (i * 73 + (now * 0.01) % W) % W;
+      const sy = (i * 137) % H;
+      ctx.fillRect(sx, sy, 1, 1);
+    }
+
+    const sx = shake > 0.1 ? (Math.random() - 0.5) * shake : 0;
+    const sy = shake > 0.1 ? (Math.random() - 0.5) * shake : 0;
+    ctx.save();
+    ctx.translate(sx, sy);
+
+    // draw stack
+    for (const b of stack) drawBlock(b, cameraY);
+
+    // current moving block
+    if (current && state === 'playing') {
+      current.x += current.vx * dt;
+      const top = stack[stack.length - 1];
+      const margin = Math.max(40, top.w * 0.6);
+      if (current.x + current.w > W + margin) {
+        current.vx = -Math.abs(current.vx);
+      } else if (current.x < -margin) {
+        current.vx = Math.abs(current.vx);
+      }
+      drawBlock(current, cameraY);
+    }
+
+    // falling pieces
+    for (let i = fallingPieces.length - 1; i >= 0; i--) {
+      const p = fallingPieces[i];
+      p.vy += 0.4 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vr * dt;
+      drawFalling(p);
+      if (p.y - cameraY > H + 200) fallingPieces.splice(i, 1);
+    }
+
+    // particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.vy += 0.15 * dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.life -= 0.02 * dt;
+      if (pt.life <= 0) { particles.splice(i, 1); continue; }
+      ctx.fillStyle = `hsla(${pt.hue}, 100%, 65%, ${pt.life})`;
+      ctx.fillRect(pt.x - pt.size / 2, pt.y - cameraY - pt.size / 2, pt.size, pt.size);
+    }
+
+    ctx.restore();
+
+    // perfect flash
+    if (flashAlpha > 0.01) {
+      ctx.fillStyle = `rgba(255, 255, 200, ${flashAlpha})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // combo indicator
+    if (combo > 1 && state === 'playing') {
+      ctx.fillStyle = `rgba(255, 230, 120, ${Math.min(0.9, 0.4 + combo * 0.05)})`;
+      ctx.font = '700 24px -apple-system, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`PERFECT x${combo}`, W / 2, 140);
+    }
+
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // hide hint after first drop
+  let firstDropDone = false;
+  const origDrop = drop;
+  // (no-op; left hint controlled by gameOver/start)
+
+  // initial menu
+  reset();
+  state = 'menu';
+})();
+</script>
+</body>
+</html>
